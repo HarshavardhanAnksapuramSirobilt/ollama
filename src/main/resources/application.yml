@@ -24,5 +24,31 @@ spring:
         distance-type: COSINE_DISTANCE
         dimensions: 768
 
+    mcp:
+      client:
+        enabled: true
+        name: hospital-mcp-client
+        version: 1.0.0
+        request-timeout: 30s
+        type: SYNC
+        stdio:
+          connections:
+            hospital-files:
+              command: cmd.exe
+              args:
+                - /c
+                - npx.cmd
+                - -y
+                - "@modelcontextprotocol/server-filesystem"
+                - C:/hospital-mcp-reports
+            hospital-db:
+              command: cmd.exe
+              args:
+                - /c
+                - npx.cmd
+                - -y
+                - "@modelcontextprotocol/server-postgres"
+                - postgresql://hospital:hospital@localhost:5434/hospital_db
+
 server:
   port: 8080

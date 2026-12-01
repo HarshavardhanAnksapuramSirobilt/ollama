@@ -87,6 +87,11 @@
             <artifactId>rapidocr-onnx-models</artifactId>
             <version>1.2.2</version>
         </dependency>
+        <!-- Spring AI Model Context Protocol (MCP) Client -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-client</artifactId>
+        </dependency>
 
     </dependencies>
 	<dependencyManagement>
