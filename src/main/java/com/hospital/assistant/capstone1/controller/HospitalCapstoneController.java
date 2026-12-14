@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+@CrossOrigin(origins = "*")
 @RestController
 @RequestMapping("/api/v8/capstone")
 public class HospitalCapstoneController {
@@ -94,4 +95,25 @@ public class HospitalCapstoneController {
         );
         return ResponseEntity.ok(result);
     }
+
+    /**
+     * List all uploaded PDF / Prescription files stored in pgvector
+     */
+    @GetMapping("/documents")
+    public ResponseEntity<List<String>> listUploadedDocuments() {
+        return ResponseEntity.ok(capstoneService.listUploadedDocuments());
+    }
+
+    @DeleteMapping("/documents")
+    public ResponseEntity<Map<String,Object>> deleteUploadedDocument(
+            @RequestParam("fileName") String fileName
+    ) {
+        int deletedChunks = capstoneService.deleteDocument(fileName);
+        return ResponseEntity.ok(Map.of(
+                "fileName", fileName,
+                "deletedChunks", deletedChunks,
+                "status", deletedChunks > 0 ? "DELETED" : "NOT_FOUND"
+        ));
+    }
+
 }

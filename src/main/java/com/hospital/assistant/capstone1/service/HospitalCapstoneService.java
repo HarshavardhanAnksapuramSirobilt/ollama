@@ -20,11 +20,13 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
 import org.springframework.ai.reader.pdf.config.PdfDocumentReaderConfig;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -43,70 +45,88 @@ public class HospitalCapstoneService {
     private static final int MIN_TEXT_CHARS_PER_PAGE = 30;
 
     private final VectorStore vectorStore;
+    private final JdbcTemplate jdbcTemplate;
     private final ChatClient unifiedChatClient;
 
     public HospitalCapstoneService(
             ChatClient.Builder chatClientBuilder,
             VectorStore vectorStore,
-            HospitalCapstoneTools hospitalCapstoneTools
+            JdbcTemplate jdbcTemplate,
+            HospitalCapstoneTools hospitalCapstoneTools,
+            ToolCallbackProvider mcpToolCallbackProvider
     ) {
         this.vectorStore = vectorStore;
+        this.jdbcTemplate = jdbcTemplate;
 
-        // 1. Sliding-window conversational memory isolated per conversationId
         ChatMemory chatMemory = MessageWindowChatMemory.builder()
                 .chatMemoryRepository(new InMemoryChatMemoryRepository())
                 .maxMessages(20)
                 .build();
 
-        // 2. RAG Advisor backed by PostgreSQL pgvector (similarityThreshold filters out noise)
         QuestionAnswerAdvisor ragAdvisor = QuestionAnswerAdvisor.builder(vectorStore)
                 .searchRequest(SearchRequest.builder()
                         .topK(4)
-                        .similarityThreshold(0.45)
+                        .similarityThreshold(0.15)
                         .build())
                 .order(Ordered.HIGHEST_PRECEDENCE + 30)
                 .build();
 
-        // 3. Unified ChatClient combining Guardrails + Observability + Memory + RAG + Tools
         this.unifiedChatClient = chatClientBuilder.clone()
                 .defaultSystem(
-                        "You are a Unified Hospital Front-Desk & Clinical Operations Assistant. " +
-                                "You unify uploaded hospital documents/prescriptions, patient chat history, live operational tools, " +
-                                "and Human-in-the-Loop (HITL) approval gates.\n\n" +
-                                "STRICT ANTI-HALLUCINATION & EXECUTION ORDER RULES:\n" +
-                                "1. CLOSED-WORLD GROUNDING (ZERO HALLUCINATION): Answer ONLY using facts explicitly found in " +
-                                "(a) the retrieved document context, (b) the current conversation history, or (c) live @Tool outputs. " +
-                                "Extract hospital names, doctor names, diagnoses, and medicines directly from the provided context. " +
-                                "If information is missing from all three sources, reply: " +
-                                "'I do not have verified information on that in the uploaded records or hospital system.'\n" +
-                                "2. QUESTION-DRIVEN EXECUTION ORDER:\n" +
-                                "   - Document / Prescription / Policy questions: Answer strictly from the retrieved document context.\n" +
-                                "   - Doctor availability, fee, or appointment status questions: Invoke the matching @Tool.\n" +
-                                "   - Appointment booking requests: Verify patientName, doctorName, department, and preferredDay are provided " +
-                                "(ask if any detail is missing), then invoke bookProvisionalAppointment.\n" +
-                                "   - Cancellation requests: NEVER claim immediate cancellation; invoke requestAppointmentCancellation " +
-                                "and clearly share the APR-XXXXXX approval ticket ID pending supervisor approval.\n" +
-                                "   - Combined multi-part questions: Resolve the document lookup from retrieved context FIRST, " +
-                                "then invoke the required live @Tool SECOND.\n" +
-                                "3. CLINICAL BOUNDARY: Never diagnose diseases or recommend medication dosages."
+                        "You are a Unified Hospital Front-Desk & Clinical Operations Assistant.\n\n" +
+                                "STRICT RULES:\n" +
+                                "1. HOSPITAL DOCUMENT & PRESCRIPTION QUESTIONS: Read the retrieved RAG context carefully and extract " +
+                                "available details (hospital/clinic name, doctor name, patient name, diagnosis, medicines). " +
+                                "If some requested fields are missing, provide the available details and list what is missing.\n" +
+                                "2. NON-HOSPITAL DOCUMENTS (e.g., Resumes, Invoices, General PDFs): If the retrieved document context does NOT contain " +
+                                "hospital, medical, or prescription information, DO NOT call any MCP filesystem or database tools. " +
+                                "Instead, reply in 2 to 3 concise lines stating that the uploaded document does not provide hospital or prescription information, " +
+                                "and briefly summarize what information the document actually contains.\n" +
+                                "3. LIVE HOSPITAL OPERATIONS (@Tool): Use findDoctorsByDepartment, bookProvisionalAppointment, checkAppointmentStatus, " +
+                                "and requestAppointmentCancellation (always share the APR-XXXXXX supervisor approval ticket ID).\n" +
+                                "4. EXTERNAL MCP SERVERS: Use MCP tools ONLY when the user explicitly asks to inspect MCP report files or query PostgreSQL tables."
                 )
                 .defaultAdvisors(
-                        new CapstoneGuardrailAdvisor(),                                                     // Order 1: Security Gate
-                        new SimpleLoggerAdvisor(Ordered.HIGHEST_PRECEDENCE + 10),                           // Order 2: Observability
+                        new CapstoneGuardrailAdvisor(),
+                        new SimpleLoggerAdvisor(Ordered.HIGHEST_PRECEDENCE + 10),
                         MessageChatMemoryAdvisor.builder(chatMemory)
                                 .order(Ordered.HIGHEST_PRECEDENCE + 20)
-                                .build(),                                                                   // Order 3: Chat Memory
-                        ragAdvisor                                                                          // Order 4: pgvector RAG
+                                .build(),
+                        ragAdvisor
                 )
-                .defaultTools(hospitalCapstoneTools)
+                .defaultTools(hospitalCapstoneTools, mcpToolCallbackProvider)
                 .defaultOptions(ChatOptions.builder()
                         .temperature(0.0))
                 .build();
     }
 
+    public List<String> listUploadedDocuments() {
+        try {
+            return jdbcTemplate.queryForList(
+                    "SELECT DISTINCT metadata->>'source_file' AS file_name " +
+                            "FROM vector_store " +
+                            "WHERE metadata->>'source_file' IS NOT NULL " +
+                            "ORDER BY file_name",
+                    String.class
+            );
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     /**
-     * Hybrid PDF + RapidOCR ingestion into PostgreSQL pgvector
+     * Delete all embedded chunks for a specific uploaded PDF from PostgreSQL pgvector
      */
+    public int deleteDocument(String fileName) {
+        if (fileName == null || fileName.isBlank()) {
+            throw new IllegalArgumentException("fileName is required to delete a document.");
+        }
+        return jdbcTemplate.update(
+                "DELETE FROM vector_store WHERE metadata->>'source_file' = ?",
+                fileName
+        );
+    }
+
     public Map<String, Object> ingestPdf(MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Uploaded PDF file cannot be empty.");
@@ -130,7 +150,7 @@ public class HospitalCapstoneService {
 
         TokenTextSplitter splitter = TokenTextSplitter.builder()
                 .withChunkSize(800)
-                .withMinChunkSizeChars(100)
+                .withMinChunkSizeChars(50)
                 .withMinChunkLengthToEmbed(5)
                 .withMaxNumChunks(10000)
                 .build();
@@ -150,9 +170,6 @@ public class HospitalCapstoneService {
         );
     }
 
-    /**
-     * Unified conversational entry point combining Memory, pgvector RAG, and Live/HITL Tools
-     */
     public String askUnifiedAssistant(String conversationId, String message, String fileName) {
         return this.unifiedChatClient.prompt()
                 .user(message)

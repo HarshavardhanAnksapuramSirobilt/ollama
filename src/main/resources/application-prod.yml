@@ -1,0 +1,58 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.model.ollama.autoconfigure.OllamaChatAutoConfiguration
+      - org.springframework.ai.model.ollama.autoconfigure.OllamaEmbeddingAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
+  datasource:
+    url: ${JDBC_DATABASE_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+  ai:
+    openai:
+      base-url: ${CLOUD_AI_BASE_URL:https://generativelanguage.googleapis.com/v1beta/openai}
+      api-key: ${CLOUD_AI_API_KEY}
+      chat:
+        options:
+          model: ${CLOUD_CHAT_MODEL:gemini-2.5-flash}
+          temperature: 0.0
+      embedding:
+        options:
+          model: ${CLOUD_EMBEDDING_MODEL:gemini-embedding-001}
+          dimensions: 768
+    vectorstore:
+      pgvector:
+        initialize-schema: true
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 768
+
+    mcp:
+      client:
+        enabled: true
+        name: hospital-mcp-client
+        version: 1.0.0
+        request-timeout: 30s
+        type: SYNC
+        stdio:
+          connections:
+            hospital-files:
+              command: npx
+              args:
+                - -y
+                - "@modelcontextprotocol/server-filesystem"
+                - /app/hospital-mcp-reports
+            hospital-db:
+              command: npx
+              args:
+                - -y
+                - "@modelcontextprotocol/server-postgres"
+                - ${POSTGRES_MCP_URI}
+
+server:
+  port: ${PORT:8080}
