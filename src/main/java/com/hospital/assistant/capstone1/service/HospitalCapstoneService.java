@@ -189,7 +189,6 @@ public class HospitalCapstoneService {
 
     private List<Document> extractWithRapidOcrFallback(byte[] pdfBytes, List<Document> rawPages, String fileName) throws IOException {
         List<Document> finalDocs = new ArrayList<>();
-        InferenceEngine ocrEngine = null;
 
         try (PDDocument pdDocument = Loader.loadPDF(pdfBytes)) {
             PDFRenderer renderer = new PDFRenderer(pdDocument);
@@ -202,16 +201,22 @@ public class HospitalCapstoneService {
                 String mode = "PDF_TEXT";
 
                 if (text.length() < MIN_TEXT_CHARS_PER_PAGE) {
-                    if (ocrEngine == null) {
-                        ocrEngine = InferenceEngine.getInstance(Model.ONNX_PPOCR_V3);
-                    }
-                    BufferedImage image = renderer.renderImageWithDPI(i, 300, ImageType.RGB);
+                    BufferedImage image = renderer.renderImageWithDPI(i, 150, ImageType.RGB);
                     Path tempImg = Files.createTempFile("capstone-ocr-", ".png");
                     try {
                         ImageIO.write(image, "png", tempImg.toFile());
-                        OcrResult result = ocrEngine.runOcr(tempImg.toAbsolutePath().toString());
-                        text = result.getStrRes() != null ? result.getStrRes().trim() : "";
-                        mode = "RAPID_OCR";
+                        byte[] pngBytes = Files.readAllBytes(tempImg);
+
+                        String visionText = this.unifiedChatClient.prompt()
+                                .user(u -> u
+                                        .text("Transcribe all printed and handwritten text from this medical document image accurately. Output only the extracted text.")
+                                        .media(org.springframework.util.MimeTypeUtils.IMAGE_PNG, new ByteArrayResource(pngBytes))
+                                )
+                                .call()
+                                .content();
+
+                        text = visionText != null ? visionText.trim() : "";
+                        mode = "VISION_OCR";
                     } finally {
                         Files.deleteIfExists(tempImg);
                     }
