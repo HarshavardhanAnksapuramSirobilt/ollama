@@ -212,6 +212,7 @@ public class HospitalCapstoneService {
                                         .text("Transcribe all printed and handwritten text from this medical document image accurately. Output only the extracted text.")
                                         .media(org.springframework.util.MimeTypeUtils.IMAGE_PNG, new ByteArrayResource(pngBytes))
                                 )
+                                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, "ocr-system"))
                                 .call()
                                 .content();
 
